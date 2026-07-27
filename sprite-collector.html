@@ -272,15 +272,30 @@ function iconInnerHtml(s){
   return s.icon || '⭐';
 }
 
+// Works two ways so this file is reliable no matter how it's hosted:
+// - If opened as a Claude artifact, uses window.storage (syncs across devices/tabs).
+// - If opened as a plain file (e.g. self-hosted for an OBS Browser Source), uses
+//   localStorage instead, so it still saves and reloads correctly with zero setup.
+function hasClaudeStorage(){
+  return typeof window.storage !== 'undefined' && window.storage && typeof window.storage.get === 'function';
+}
+
 async function loadData(){
   try{
-    const res = await window.storage.get(STORAGE_KEY, true);
-    if(res && res.value){
-      sprites = JSON.parse(res.value);
+    if(hasClaudeStorage()){
+      const res = await window.storage.get(STORAGE_KEY, true);
+      if(res && res.value){
+        sprites = JSON.parse(res.value);
+      }
+    } else {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if(raw){
+        sprites = JSON.parse(raw);
+      }
     }
   }catch(e){
     // key doesn't exist yet, start empty
-    sprites = [];
+    sprites = sprites && sprites.length ? sprites : [];
   }
   render();
 }
@@ -289,7 +304,12 @@ async function saveData(){
   if(saving) return;
   saving = true;
   try{
-    await window.storage.set(STORAGE_KEY, JSON.stringify(sprites), true);
+    const json = JSON.stringify(sprites);
+    if(hasClaudeStorage()){
+      await window.storage.set(STORAGE_KEY, json, true);
+    } else {
+      localStorage.setItem(STORAGE_KEY, json);
+    }
   }catch(e){
     console.error('Could not save sprite list', e);
   }finally{
@@ -335,11 +355,31 @@ function addSprite(){
   nameInput.focus();
 }
 
+let pollHandle = null;
+function startPolling(){
+  if(pollHandle) return;
+  // Only the overlay view needs to periodically re-check storage, since it
+  // needs to pick up edits made elsewhere. The edit view is the source of
+  // truth for its own changes, so polling there can race a fresh add/edit
+  // against a stale read and make it flicker away.
+  pollHandle = setInterval(loadData, 3000);
+}
+function stopPolling(){
+  if(!pollHandle) return;
+  clearInterval(pollHandle);
+  pollHandle = null;
+}
+
 function setMode(next){
   mode = next;
   app.classList.toggle('overlay-mode', mode === 'overlay');
   modeBtn.textContent = mode === 'overlay' ? 'Exit presentation mode' : 'Presentation mode';
   addForm.style.display = mode === 'overlay' ? 'none' : 'flex';
+  if(mode === 'overlay'){
+    startPolling();
+  } else {
+    stopPolling();
+  }
 }
 
 function render(){
@@ -484,11 +524,10 @@ document.getElementById('iconFileInput').addEventListener('change', async (e) =>
   }
 });
 
-// Keep the overlay in sync if edited from another tab/device
-setInterval(loadData, 3000);
-
 // A URL like ...?mode=overlay opens straight into presentation mode —
-// use this version of the link in OBS as a Browser Source.
+// use this version of the link in OBS as a Browser Source. Only that mode
+// polls storage on a timer (see startPolling); the edit view saves and
+// renders locally right away instead.
 const params = new URLSearchParams(window.location.search);
 if(params.get('mode') === 'overlay'){
   setMode('overlay');
